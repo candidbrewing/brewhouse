@@ -27,25 +27,28 @@ window.CBStock = function (api) {
   function show(q) { return (Math.round(q * 100) / 100).toLocaleString(); }
 
   // Every countable line for an area, grouped by spot, in walking order.
-  function countList(area) {
+  function countList(area, extraBeers) {
     var s = api.state(), groups = [], bySpot = {};
+    function off(id) { return !!(s.itemsOff || {})[area + '|' + id]; }
     function group(name) {
       if (!bySpot[name]) { bySpot[name] = { spot: name, lines: [] }; groups.push(bySpot[name]); }
       return bySpot[name];
     }
     var bs = BEER_SPOTS[area];
     function addBeers() {
-      var g = group(bs.spot);
-      CB.beerNames(s).forEach(function (beer) {
-        (area === 'brewery' ? bs.formats : CB.retailFormats(beer)).forEach(function (fk) {
+      var g = group(bs.spot), names = CB.beerNames(s);
+      (extraBeers || []).forEach(function (b) { if (names.indexOf(b) < 0) names.push(b); });
+      names.forEach(function (beer) {
+        (area === 'brewery' || (extraBeers || []).indexOf(beer) >= 0 ? bs.formats : CB.retailFormats(beer)).forEach(function (fk) {
           var f = fmt(fk);
+          if (off(CB.beerItemId(beer, fk))) return;
           g.lines.push({ id: CB.beerItemId(beer, fk), name: beer + ' — ' + f.label, beer: beer, fmt: fk,
             unit: f.unit, pack: f.pack || 0, packName: f.packName || '', spot: bs.spot });
         });
       });
     }
     if (bs && !bs.last) addBeers();
-    api.items().filter(function (it) { return it.area === area; })
+    api.items().filter(function (it) { return it.area === area && !off(it.id); })
       .sort(function (a, b) { return a.order - b.order; })
       .forEach(function (it) {
         group(it.spot).lines.push({ id: it.id, name: it.name, unit: it.unit, pack: it.pack, packName: it.packName,
@@ -65,6 +68,30 @@ window.CBStock = function (api) {
   // Spirits are counted as full bottles plus each open bottle's weight (Louise, Oct 20: weekly, from end of October).
   var WEIGH_SPOTS = ['Spirits shelf'];
   function weighable(it) { return WEIGH_SPOTS.indexOf(it.spot) >= 0; }
+
+  // What the app expects on hand for a line: running stock where the app tracks it, else the last count.
+  function expectedFor(area, groups) {
+    var s = api.state(), last = CB.lastCounts(s, area), out = {};
+    var lv = area === 'brewery' ? CB.stockLevels(s, api.items().filter(function (it) { return it.area === 'brewery'; })) : {};
+    var wi = area === 'brewery' ? CB.walkIn(s) : {};
+    groups.forEach(function (g) {
+      g.lines.forEach(function (l) {
+        var q = null;
+        if (l.id.indexOf('tank:') === 0) { var b = s.batches[l.id.slice(5)]; q = b && b.level != null ? b.level : null; }
+        else if (lv[l.id] && lv[l.id].counted) q = lv[l.id].onHand;
+        else if (wi[l.id] && (wi[l.id].counted || wi[l.id].onHand)) q = wi[l.id].onHand;
+        else if (last[l.id]) q = last[l.id].qty;
+        if (q != null) out[l.id] = Math.max(0, CB.round(q, 4));
+      });
+    });
+    return out;
+  }
+  // A quantity typed back into a line's own boxes (flats + loose, bottles, or a plain number).
+  function fill(l, q) {
+    if (l.weigh) return { f: String(q) };
+    if (l.pack) { var p = Math.floor(q / l.pack); return { p: String(p), l: String(CB.round(q - p * l.pack, 4)) }; }
+    return { q: String(q) };
+  }
 
   function draftKey(area) { return 'cb.draft.' + area; }
   function loadDraft(area) { return api.LS.get(draftKey(area), { date: api.today(), v: {} }); }
@@ -117,10 +144,21 @@ window.CBStock = function (api) {
   screens.count = function (area) {
     if (areasFor(api.role()).indexOf(area) < 0) { go('#stock'); return {}; }
     api.setHeader(CB.AREAS[area].label, true);
-    var groups = countList(area), d = loadDraft(area);
+    var d = loadDraft(area);
+    d.off = d.off || {}; d.extra = d.extra || [];
+    var groups = countList(area, d.extra);
     var last = CB.lastCounts(api.state(), area);
+    var expect = expectedFor(area, groups);
     var total = 0;
     groups.forEach(function (g) { total += g.lines.length; });
+    // The last submitted count for this area, so it can be reopened and changed (it is replaced, not added to).
+    var lastEv = api.state().events.filter(function (e) { return e.type === 'count' && e.data && e.data.area === area; }).pop();
+    var blank = !Object.keys(d.v).length && !d.replaces && !Object.keys(d.off).length;
+    function lineTools(l) {
+      var e = expect[l.id];
+      return '<small class="ltools">' + (e != null ? '<a href="#" data-same="' + esc(l.id) + '">same: ' + show(e) + '</a> · ' : '') +
+        '<a href="#" data-off="' + esc(l.id) + '">' + (d.off[l.id] ? 'keep it' : 'remove from list') + '</a></small>';
+    }
 
     function weighHtml(l, v, prevTxt) {
       var w = CB.bottleWeights(api.state(), l.weigh), g = (v.g && v.g.length ? v.g : ['']);
@@ -133,12 +171,15 @@ window.CBStock = function (api) {
           return '<input inputmode="decimal" data-id="' + esc(l.id) + '" data-part="g" data-i="' + i + '" value="' + esc(x) + '" placeholder="open g"' +
             (i ? ' style="grid-column:2"' : '') + '>';
         }).join('') +
-        '<a href="#" data-more="' + esc(l.id) + '" style="grid-column:1 / -1;font-size:14px;text-align:right">+ another open bottle</a></div></div>';
+        '<a href="#" data-more="' + esc(l.id) + '" style="grid-column:1 / -1;font-size:14px;text-align:right">+ another open bottle</a></div>' +
+        lineTools(l) + '</div>';
     }
 
     function lineHtml(l) {
       var v = d.v[l.id] || {}, prev = last[l.id];
       var prevTxt = prev ? 'last: ' + show(prev.qty) + ' ' + esc(l.unit) : (l.hint ? esc(l.hint) : '');
+      if (d.off[l.id]) return '<div class="sline" data-line="' + esc(l.id) + '" style="opacity:.5"><div class="sname"><s>' + esc(l.name) +
+        '</s><small>comes off the list when you submit</small></div><div>' + lineTools(l) + '</div></div>';
       if (l.weigh) return weighHtml(l, v, prevTxt);
       var inputs = l.pack
         ? '<input inputmode="decimal" data-id="' + esc(l.id) + '" data-part="p" value="' + esc(v.p == null ? '' : v.p) + '" placeholder="' + esc(l.packName) + '">' +
@@ -146,17 +187,23 @@ window.CBStock = function (api) {
         : '<input inputmode="decimal" data-id="' + esc(l.id) + '" data-part="q" value="' + esc(v.q == null ? '' : v.q) + '" placeholder="' + esc(l.unit) + '">';
       return '<div class="sline" data-line="' + esc(l.id) + '"><div class="sname">' + esc(l.name) +
         '<small>' + prevTxt + (l.pack ? ' · ' + l.pack + ' per ' + esc(l.packName.replace(/s$/, '')) : '') + '</small></div>' +
-        '<div class="sin' + (l.pack ? ' two' : '') + '">' + inputs + '</div></div>';
+        '<div class="sin' + (l.pack ? ' two' : '') + '">' + inputs + '</div>' + lineTools(l) + '</div>';
     }
 
     api.app.innerHTML =
       '<div class="sum" id="prog"></div>' +
       '<label class="f">Count date</label><input type="date" id="cdate" value="' + esc(d.date) + '" max="' + api.today() + '">' +
-      '<p class="muted">Leave a line blank if you didn’t count it. Type 0 if there’s none.</p>' +
+      (d.replaces ? '<div class="warn">You’re changing the count you submitted on <b>' + esc(d.date) + '</b>. Submitting replaces it.</div>'
+        : blank && lastEv ? '<div class="warn">Found something after submitting? <a href="#" id="reopen">Change the count from ' + esc(lastEv.data.date) + '</a></div>' : '') +
+      '<p class="muted">Leave a line blank if you didn’t count it. Type 0 if there’s none. “same” fills in what the app expects; use it for things you know haven’t changed.</p>' +
       '<div class="chips">' + groups.map(function (g, i) { return '<a href="#" data-jump="' + i + '">' + esc(g.spot) + '</a>'; }).join('') + '</div>' +
       groups.map(function (g, i) {
+        var canFill = g.lines.some(function (l) { return expect[l.id] != null && lineQty(l, d.v[l.id]) == null && !d.off[l.id]; });
         return '<h2 id="spot' + i + '">' + esc(g.spot) + '</h2>' +
-          (g.lines.length ? '<div class="card">' + g.lines.map(lineHtml).join('') + '</div>' : '<p class="muted">Nothing listed here yet.</p>');
+          (canFill ? '<p style="margin:-4px 0 8px"><a href="#" data-fillspot="' + i + '">Fill the blanks here with “same”</a></p>' : '') +
+          (g.lines.length ? '<div class="card">' + g.lines.map(lineHtml).join('') +
+            (area === 'brewery' && g.spot === 'Walk-in cooler' ? '<div class="newitem"><input id="addbeer" placeholder="Beer not listed? Name"><button class="small-btn" id="addbeerbtn">Add</button></div>' : '') +
+            '</div>' : '<p class="muted">Nothing listed here yet.</p>');
       }).join('') +
       '<div id="msg"></div><button class="big" id="submit" style="margin-top:18px">Submit count</button>' +
       '<button class="big alt" id="discard">Start over</button>';
@@ -196,6 +243,59 @@ window.CBStock = function (api) {
         saveDraft(area, d); api.render();
       });
     });
+    $$('[data-same]').forEach(function (a) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        var id = a.getAttribute('data-same');
+        groups.forEach(function (g) { g.lines.forEach(function (l) { if (l.id === id) d.v[id] = fill(l, expect[id]); }); });
+        saveDraft(area, d); api.render(); var el = $('[data-line="' + id + '"]'); if (el) el.scrollIntoView({ block: 'center' });
+      });
+    });
+    $$('[data-fillspot]').forEach(function (a) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        var g = groups[+a.getAttribute('data-fillspot')];
+        g.lines.forEach(function (l) { if (expect[l.id] != null && lineQty(l, d.v[l.id]) == null && !d.off[l.id]) d.v[l.id] = fill(l, expect[l.id]); });
+        saveDraft(area, d); api.render(); var el = document.getElementById('spot' + a.getAttribute('data-fillspot')); if (el) el.scrollIntoView();
+      });
+    });
+    $$('[data-off]').forEach(function (a) {
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        var id = a.getAttribute('data-off');
+        if (d.off[id]) delete d.off[id]; else { d.off[id] = true; delete d.v[id]; }
+        saveDraft(area, d); api.render(); var el = $('[data-line="' + id + '"]'); if (el) el.scrollIntoView({ block: 'center' });
+      });
+    });
+    var ab = $('#addbeerbtn');
+    if (ab) ab.addEventListener('click', function () {
+      var name = $('#addbeer').value.trim().replace(/\s+/g, ' ');
+      if (!name) return;
+      name = name.replace(/(^|\s)([a-z])/g, function (m, s, c) { return s + c.toUpperCase(); }); // glory days -> Glory Days
+      if (d.extra.indexOf(name) < 0) d.extra.push(name);
+      saveDraft(area, d); api.render();
+    });
+    var ro = $('#reopen');
+    if (ro) ro.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      var nd = { date: lastEv.data.date, v: {}, off: {}, extra: [], replaces: lastEv.id };
+      var byId = {};
+      groups.forEach(function (g) { g.lines.forEach(function (l) { byId[l.id] = l; }); });
+      (lastEv.data.lines || []).forEach(function (x) {
+        var l = byId[x.item];
+        if (!l) { var p = String(x.item).split(':'); if (p[0] === 'beer' && nd.extra.indexOf(p[1]) < 0) nd.extra.push(p[1]); return; }
+        nd.v[x.item] = l.weigh && x.full != null ? { f: String(x.full), g: (x.openG || []).map(String) } : fill(l, x.qty);
+      });
+      // lines of beers that weren't on the list come back through "extra"; fill them on the next render
+      nd.pending = (lastEv.data.lines || []).filter(function (x) { return !byId[x.item]; }).map(function (x) { return [x.item, x.qty]; });
+      saveDraft(area, nd); api.render();
+    });
+    if (d.pending && d.pending.length) {
+      var byId2 = {};
+      groups.forEach(function (g) { g.lines.forEach(function (l) { byId2[l.id] = l; }); });
+      d.pending.forEach(function (x) { if (byId2[x[0]]) d.v[x[0]] = fill(byId2[x[0]], x[1]); });
+      delete d.pending; saveDraft(area, d); api.render(); return {};
+    }
     $('#cdate').addEventListener('change', function (e) { d.date = e.target.value; saveDraft(area, d); });
     $$('[data-jump]').forEach(function (a) {
       a.addEventListener('click', function (e) {
@@ -227,11 +327,18 @@ window.CBStock = function (api) {
           '. Tap <a href="#bottles">Bottle weights</a> first (your count is kept).</div>';
         return;
       }
-      if (!lines.length) { $('#msg').innerHTML = '<div class="err">Nothing has been counted yet.</div>'; return; }
+      var offs = Object.keys(d.off);
+      if (!lines.length && !offs.length) { $('#msg').innerHTML = '<div class="err">Nothing has been counted yet.</div>'; return; }
       if (!d.date || d.date > api.today()) { $('#msg').innerHTML = '<div class="err">Pick the count date.</div>'; return; }
-      var missing = total - lines.length;
+      var missing = total - lines.length - offs.length;
       if (missing && !confirm(missing + ' lines are blank and will show as “not counted”. Submit anyway?')) return;
-      var e = api.addEvent('count', { area: area, date: d.date, lines: lines });
+      var names = {};
+      groups.forEach(function (g) { g.lines.forEach(function (l) { names[l.id] = l.name; }); });
+      offs.forEach(function (id) { api.addEvent('item_off', { area: area, item: id, name: names[id] || id, date: d.date }); });
+      if (!lines.length) { api.LS.set(draftKey(area), null); go('#stockrecent'); return; }
+      var data = { area: area, date: d.date, lines: lines };
+      if (d.replaces) data.replaces = d.replaces;
+      var e = api.addEvent('count', data);
       api.LS.set(draftKey(area), null);
       go('#stocksaved/' + e.id);
     });
@@ -358,6 +465,8 @@ window.CBStock = function (api) {
     if (e.type === 'count') return CB.AREAS[d.area].label + ' count, ' + (d.lines || []).length + ' lines';
     if (e.type === 'adjust') return d.reason + ': ' + show(d.qty) + ' ' + d.unit + ' ' + d.name;
     if (e.type === 'move') return 'Moved ' + show(d.qty) + ' ' + d.unit + ' ' + d.name + ', ' + d.from + ' → ' + d.to;
+    if (e.type === 'item_off') return 'Taken off the ' + CB.AREAS[d.area].label + ' list: ' + d.name;
+    if (e.type === 'count' && d.replaces) return CB.AREAS[d.area].label + ' count (changed), ' + (d.lines || []).length + ' lines';
     if (e.type === 'bottle') return 'Bottle weights: ' + d.name + ', empty ' + d.emptyG + ' g, full ' + d.fullG + ' g';
     if (e.type === 'keg_out' || e.type === 'keg_back') return (e.type === 'keg_out' ? 'Kegs delivered to ' : 'Kegs picked up from ') + d.customer + ': ' + kegText(d);
     return e.type;
@@ -379,7 +488,7 @@ window.CBStock = function (api) {
     return { refreshOnSync: true };
   };
 
-  var STOCK_LIST = { count: 1, adjust: 1, move: 1, bottle: 1, keg_out: 1, keg_back: 1 };
+  var STOCK_LIST = { count: 1, adjust: 1, move: 1, bottle: 1, keg_out: 1, keg_back: 1, item_off: 1 };
   var KEG_LABEL = { k20: '20 L', k50: '50 L', k58: '58.6 L' };
   function kegText(d) {
     var parts = CB.KEG_KEYS.filter(function (k) { return n(d[k]); }).map(function (k) { return n(d[k]) + ' × ' + KEG_LABEL[k]; });

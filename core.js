@@ -98,7 +98,7 @@ var CB = (function () {
     var brews = [], uses = [], receives = [], readings = [], newItems = [];
     var plans = {};
     var dumps = [];
-    var kegsOut = {}, kegMoves = [], bottles = {}, sales = [];
+    var kegsOut = {}, kegMoves = [], bottles = {}, sales = [], itemsOff = {};
     var live = [];
 
     function get(id) {
@@ -262,6 +262,10 @@ var CB = (function () {
           });
           break;
 
+        case 'item_off': // taken off a count list ("not stocked any more"); Undo puts it back
+          if (d.item) itemsOff[(d.area || '') + '|' + d.item] = { date: d.date || '', by: e.by || '', name: d.name || d.item };
+          break;
+
         case 'bottle': // a bottle's full and empty weight, for weighing open bottles on a count
           if (d.item) bottles[d.item] = { emptyG: num(d.emptyG), fullG: num(d.fullG), date: d.date || '', by: e.by || '' };
           break;
@@ -284,7 +288,7 @@ var CB = (function () {
     return { batches: batches, packaging: packaging, dumps: dumps, events: live, voided: voided,
       counts: counts, adjusts: adjusts, moves: moves,
       brews: brews, uses: uses, receives: receives, readings: readings, plans: plans, newItems: newItems,
-      kegsOut: kegsOut, kegMoves: kegMoves, bottles: bottles, sales: sales };
+      kegsOut: kegsOut, kegMoves: kegMoves, bottles: bottles, sales: sales, itemsOff: itemsOff };
   }
 
   // ---------- finished beer in the walk-in ----------
@@ -440,12 +444,22 @@ var CB = (function () {
     return RETAIL_473.indexOf(beer) >= 0 ? ['c473', 'c355'] : ['c355'];
   }
 
-  // Beers worth showing on a count: the regular list plus anything packaged in the last 180 days.
+  // Beers worth showing on a count: the regular list, anything packaged in the last 180 days,
+  // and anything still on hand at its last count (older or one-off beers, e.g. Glory Days).
   function beerNames(state) {
     var names = BEERS.map(function (b) { return b.name; });
     var cutoff = new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10);
     (state.packaging || []).forEach(function (r) {
       if (r.date >= cutoff && r.beer && names.indexOf(r.beer) < 0) names.push(r.beer);
+    });
+    var last = {};
+    (state.counts || []).forEach(function (c) {
+      var k = c.area + '|' + c.item;
+      if (!last[k] || c.date > last[k].date || (c.date === last[k].date && c.at > last[k].at)) last[k] = c;
+    });
+    Object.keys(last).forEach(function (k) {
+      var p = String(last[k].item).split(':');
+      if (p[0] === 'beer' && p.length === 3 && last[k].qty > 0 && names.indexOf(p[1]) < 0) names.push(p[1]);
     });
     return names;
   }

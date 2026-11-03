@@ -603,6 +603,7 @@
       case 'receive': return 'Added to stock: ' + d.name + ' ' + d.qty + ' ' + d.unit + (d.supplier ? ' from ' + d.supplier : '');
       case 'item_new': return 'New item on the list: ' + (d.item ? d.item.name : '');
       case 'sale': return 'Sold (' + (d.channel || '') + (d.ref ? ' ' + d.ref : '') + '): ' + (d.lines || []).map(function (l) { return l.qty + ' ' + l.beer + ' ' + l.fmt; }).join(', ');
+      case 'item_off': return 'Taken off the count list: ' + d.name;
       case 'bottle': return 'Bottle weights: ' + d.name + ' ' + d.emptyG + ' / ' + d.fullG + ' g';
       case 'keg_out': case 'keg_back': return (e.type === 'keg_out' ? 'Kegs delivered to ' : 'Kegs picked up from ') + d.customer + ': ' +
         CB.KEG_KEYS.filter(function (k) { return +d[k]; }).map(function (k) { return d[k] + ' × ' + { k20: '20 L', k50: '50 L', k58: '58.6 L' }[k]; }).join(', ');
