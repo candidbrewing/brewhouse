@@ -132,6 +132,7 @@ window.CBStock = function (api) {
       (areas.indexOf('taproom') >= 0 ? '<button class="big alt" data-go="#movestock/tap">Keg on tap</button>' : '') +
       (api.role() === 'brewer' ? '<div class="row-btns"><button class="big alt" data-go="#stocknow">Stock on hand</button>' +
         '<button class="big alt" data-go="#receive">Add to stock</button></div>' : '') +
+      (areas.indexOf('taproom') >= 0 ? '<button class="big alt" data-go="#shop">Shopping list</button>' : '') +
       (areas.indexOf('taproom') >= 0 ? '<button class="big alt" data-go="#bottles">Bottle weights (spirits)</button>' : '') +
       (api.role() === 'brewer' ? '<button class="big alt" data-go="#kegs">Kegs out at customers</button>' : '') +
       '<button class="big alt" data-go="#stockrecent">Recent stock entries</button>' +
@@ -346,6 +347,87 @@ window.CBStock = function (api) {
     return {};
   };
 
+  // ---------- shopping list (taproom) ----------
+  // Louise, Dec 22, 2026: after the taproom count, a list by store that Alley can paste into Notes.
+  // Buy = Keep on hand − counted (never below 0). "Shop at" and "Keep on hand" come from the Items tab;
+  // a change made on this screen is kept on this phone (cb.shop) until it is put in the Sheet.
+  var VENDORS = ['Hometown Minimart', 'Coldstream', "Bishop's Cellar", 'NSLC', 'Superstore / Sobeys', 'Sysco']; // Sysco: washroom supplies (Louise, Dec 22)
+  function vendorOf(shop) { return VENDORS.indexOf(shop) >= 0 ? shop : 'Other'; }
+  screens.shop = function () {
+    api.setHeader('Shopping list', true);
+    if (areasFor(api.role()).indexOf('taproom') < 0) { go('#stock'); return {}; }
+    var s = api.state(), last = CB.lastCounts(s, 'taproom'), mine = api.LS.get('cb.shop', {}) || {};
+    var countDate = Object.keys(last).map(function (k) { return last[k].date; }).sort().pop() || '';
+    var buy = api.LS.get('cb.shopBuy', null);
+    if (!buy || buy.date !== countDate) buy = { date: countDate, v: {} };
+    var lines = api.items().filter(function (it) { return it.area === 'taproom'; }).map(function (it) {
+      var o = mine[it.id] || {};
+      var keep = o.keep !== undefined ? o.keep : (it.keep == null ? null : it.keep);
+      var shop = o.shop !== undefined ? o.shop : (it.shop || '');
+      var have = last[it.id] ? n(last[it.id].qty) : null;
+      var auto = keep != null && have != null ? Math.max(0, Math.ceil(keep - have)) : null;
+      return { id: it.id, name: it.name, unit: it.unit, shop: shop, keep: keep, have: have, auto: auto, order: it.order };
+    }).filter(function (l) { return l.shop; }).sort(function (a, b) { return a.order - b.order; });
+    function qty(l) { var v = buy.v[l.id]; return v != null && v !== '' ? n(v) : (l.auto || 0); }
+    function listText() {
+      var out = ['Candid shopping list' + (countDate ? ' (count ' + countDate + ')' : '')];
+      VENDORS.concat(['Other']).forEach(function (v) {
+        var ls = lines.filter(function (l) { return vendorOf(l.shop) === v && qty(l) > 0; });
+        if (!ls.length) return;
+        out.push('', v.toUpperCase());
+        ls.forEach(function (l) { out.push('- ' + l.name + ': ' + show(qty(l)) + ' ' + l.unit); });
+      });
+      return out.length > 1 ? out.join('\n') : 'Nothing to buy.';
+    }
+    var noKeep = lines.filter(function (l) { return l.keep == null; }).length;
+    var opts = function (cur) {
+      return VENDORS.concat(['Other']).map(function (x) { return '<option' + (x === vendorOf(cur) ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('');
+    };
+    api.app.innerHTML = (countDate ? '<p class="muted">From the taproom count of <b>' + esc(countDate) + '</b>. Buy = keep on hand − counted. Change any Buy number before you copy.</p>'
+        : '<div class="warn">No taproom count yet. Do the count first, then come back.</div>') +
+      (noKeep ? '<div class="warn">' + noKeep + ' items have no <b>Keep</b> number yet. Type how many you want on the shelf after a shop (about 2 weeks’ worth). This phone remembers it.</div>' : '') +
+      '<button class="big" id="copy">Copy list for Notes</button><div id="copied"></div>' +
+      VENDORS.concat(['Other']).map(function (v) {
+        var ls = lines.filter(function (l) { return vendorOf(l.shop) === v; });
+        if (!ls.length) return '';
+        return '<h2>' + esc(v) + '</h2><div class="card">' + ls.map(function (l) {
+          var bv = buy.v[l.id];
+          return '<div class="sline"><div class="sname">' + esc(l.name) +
+            '<small>Have ' + (l.have == null ? '—' : show(l.have)) + ' ' + esc(l.unit) +
+            ' · Keep <input class="mini" data-keep="' + esc(l.id) + '" inputmode="decimal" value="' + (l.keep == null ? '' : l.keep) + '"></small>' +
+            '<small><select class="mini" data-shop="' + esc(l.id) + '">' + opts(l.shop) + '</select></small></div>' +
+            '<div class="sin"><input data-buy="' + esc(l.id) + '" inputmode="decimal" placeholder="Buy" value="' +
+            (bv != null && bv !== '' ? esc(bv) : (l.auto ? l.auto : '')) + '" aria-label="Buy ' + esc(l.name) + '"></div></div>';
+        }).join('') + '</div>';
+      }).join('') +
+      '<h2>The list</h2><textarea id="txt" rows="10" readonly>' + esc(listText()) + '</textarea>' +
+      '<p class="muted">A Keep number or store changed here is used next time on this phone. To make it permanent for everyone, it goes in the Items tab (“Shop at”, “Keep on hand”).</p>';
+    function refresh() { $('#txt').value = listText(); }
+    $$('[data-buy]').forEach(function (inp) {
+      inp.addEventListener('input', function () { buy.v[inp.getAttribute('data-buy')] = inp.value; api.LS.set('cb.shopBuy', buy); refresh(); });
+    });
+    $$('[data-keep]').forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        var id = inp.getAttribute('data-keep'); mine[id] = mine[id] || {};
+        mine[id].keep = inp.value === '' ? null : n(inp.value); api.LS.set('cb.shop', mine);
+        delete buy.v[id]; api.LS.set('cb.shopBuy', buy); api.render();
+      });
+    });
+    $$('[data-shop]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        var id = sel.getAttribute('data-shop'); mine[id] = mine[id] || {}; mine[id].shop = sel.value;
+        api.LS.set('cb.shop', mine); api.render();
+      });
+    });
+    $('#copy').addEventListener('click', function () {
+      var t = listText(), ta = $('#txt');
+      var ok = function () { $('#copied').innerHTML = '<div class="warn">Copied. Open Notes, start a new note and paste.</div>'; };
+      var old = function () { ta.removeAttribute('readonly'); ta.select(); document.execCommand('copy'); ta.setAttribute('readonly', ''); ok(); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, old); else old();
+    });
+    return {};
+  };
+
   // ---------- item picker shared by give-away and move ----------
   function pickable(areas) {
     var out = [];
@@ -477,11 +559,13 @@ window.CBStock = function (api) {
     var e = api.allEvents().filter(function (x) { return x.id === eid; })[0];
     if (!e) { go('#stock'); return {}; }
     var undone = !!api.state().voided[eid];
+    var tapCount = e.type === 'count' && e.data && e.data.area === 'taproom';
     api.app.innerHTML = undone
       ? '<div class="done"><div class="tick" style="color:var(--bad)">↺</div><h2>Undone</h2></div><button class="big" data-go="#stock">Back to stock</button>'
       : '<div class="done"><div class="tick">✓</div><h2>Saved</h2><p>' + esc(describe(e)) + '</p><p class="muted">' +
         (api.isPending(eid) ? 'Saved on this phone. It will send when there is wifi.' : 'Sent to the Sheet.') + '</p></div>' +
-        '<button class="big" data-go="#stock">Done</button><button class="big alt" id="undo">Undo — I made a mistake</button>';
+        (tapCount ? '<button class="big" data-go="#shop">Make my shopping list</button>' : '') +
+        '<button class="big' + (tapCount ? ' alt' : '') + '" data-go="#stock">Done</button><button class="big alt" id="undo">Undo — I made a mistake</button>';
     api.wireGo();
     var u = $('#undo');
     if (u) u.addEventListener('click', function () { api.addEvent('void', { target: eid }); api.render(); });

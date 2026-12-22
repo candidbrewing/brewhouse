@@ -230,6 +230,38 @@ window.CBBrew = function (api) {
       return '<div><label class="f">' + label + '</label><input data-f="' + k + '"' + (mode ? ' inputmode="' + mode + '"' : '') +
         ' placeholder="' + esc(ph || '') + '" value="' + esc(f[k] || '') + '"></div>';
     }
+    // Double brew (Bryan, Dec 2026): the same beer on back-to-back days into one (large) fermenter.
+    // A new brew may go into an FV that holds the same beer brewed in the last 3 days, either as
+    // brew day 2 of that batch, or under its own batch number, poured into it (a 'combine').
+    function mate() {
+      if (more || !f.fermenter) return null;
+      var m = CB.openBatches(s).filter(function (x) { return x.tank === f.fermenter && x.batch !== f.batch; })[0];
+      if (!m || m.beer !== f.beer || !m.date || CB.daysBetween(m.date, f.date || api.today()) > 3 || CB.daysBetween(m.date, f.date || api.today()) < 0) return null;
+      return m;
+    }
+    function doubleHtml() {
+      var m = mate();
+      if (!m) return '';
+      return '<div class="warn" style="margin-top:12px"><b>Double brew?</b> ' + esc(f.fermenter) + ' (' + CB.TANK_HL[f.fermenter] + ' hL) already has ' +
+        esc(m.batch + ' ' + m.beer) + ', brewed ' + esc(prettyDate(m.date)) + (m.level != null ? ', ' + m.level + ' hL in it' : '') + '.' +
+        '<div style="height:8px"></div>' + api.seg('pour', [['day2', 'Brew day 2 of ' + m.batch], ['own', 'Own number, into ' + m.batch]], f.pour || '') +
+        (f.pour === 'own' ? '<p class="muted">Saved as batch ' + esc(f.batch) + ', then poured into ' + esc(m.batch) + '. Packaging is recorded on ' + esc(m.batch) + '.</p>' : '') +
+        '</div>';
+    }
+    // Which brick a repitch comes from, and which use this is (Bryan: spread a brick's cost over all its batches).
+    function brickFor(from) {
+      var yb = CB.yeastBricks(s), k = yb.keyOf[String(from)];
+      if (!k) return null;
+      var br = yb.byKey[k], i = br.batches.indexOf(f.batch);
+      return { brick: br, use: i >= 0 ? i + 1 : br.batches.length + 1 };
+    }
+    function yeastInfo() {
+      if (!CB.validBatch(f.yeast.fromBatch)) return '';
+      var x = brickFor(f.yeast.fromBatch);
+      if (!x) return '<p class="muted">No brick for ' + esc(f.yeast.fromBatch) + ' in the app. Put the use number in by hand.</p>';
+      return '<p><b>' + esc(x.brick.name) + '</b>: brick first used in ' + esc(x.brick.first) + (x.brick.date ? ' (' + esc(prettyDate(x.brick.date)) + ')' : '') +
+        '. This is use <b>' + x.use + '</b>, so the brick’s cost is split ' + x.use + ' ways.</p>';
+    }
     function draw() {
       var y = window.scrollY, lv = levels(), busy = {};
       CB.openBatches(s).forEach(function (x) { if (x.batch !== f.batch) busy[x.tank] = x.batch; });
@@ -245,8 +277,8 @@ window.CBBrew = function (api) {
             return '<option value="' + t + '"' + (t === f.fermenter ? ' selected' : '') + '>' + t + ' · ' + CB.TANK_HL[t] + ' hL' + (busy[t] ? ' · has ' + busy[t] : '') + '</option>';
           }).join('') + '</select></div>' +
           field('kettleHL', 'Kettle volume (hL)', 'decimal', '12.5') +
-          field('intoHL', 'Into FV (hL)', 'decimal', 'optional') +
-        '</div></div>' +
+          field('intoHL', mate() && f.pour === 'own' ? 'Into FV, this brew only (hL)' : 'Into FV (hL)', 'decimal', mate() && f.pour === 'own' ? 'needed' : 'optional') +
+        '</div>' + doubleHtml() + '</div>' +
         '<h2>Mash</h2><div class="card"><div class="g2">' +
           field('foundationL', 'Foundation (L)', 'decimal', '100') + field('strikeL', 'Strike (L)', 'decimal', '400') +
           field('strikeTemp', 'Strike temp (°C)', 'decimal', '76') + field('mashIn', 'Mash in', '', '9:15–9:53') +
@@ -269,7 +301,8 @@ window.CBBrew = function (api) {
               '<span class="muted" style="align-self:center">' + esc(yeastIt ? yeastIt.unit : 'bricks') + ' from stock</span></div>'
             : '<div class="g2" style="margin-top:6px"><div><label class="f">Cropped from batch</label><input id="yfrom" inputmode="numeric" value="' + esc(f.yeast.fromBatch) + '" placeholder="26033"></div>' +
               '<div><label class="f">Which use</label><input id="yuse" inputmode="numeric" value="' + esc(f.yeast.use) + '" placeholder="2"></div></div>' +
-              '<p class="muted">A repitch takes nothing out of stock.</p>') +
+              '<div id="yinfo">' + yeastInfo() + '</div>' +
+              '<p class="muted">A repitch takes nothing out of stock. Its brick’s cost is shared across every batch that uses it.</p>') +
         '</div>' +
         '<h2>Next steps</h2><p class="muted">These go on the Brewhouse calendar and show on the home screen when due.</p>' +
         '<div class="card">' + (f.plans.length ? f.plans.map(function (p, i) {
@@ -293,7 +326,12 @@ window.CBBrew = function (api) {
     }
     function wireForm() {
       $$('[data-f]').forEach(function (inp) {
-        inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', function () { f[inp.getAttribute('data-f')] = inp.value; save(); });
+        inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', function () {
+          var k = inp.getAttribute('data-f'); f[k] = inp.value;
+          if (k === 'fermenter') { delete f.pour; save(); draw(); return; } // shows the double-brew choice if it applies
+          save();
+        });
+        if (inp.getAttribute('data-f') === 'date') inp.addEventListener('change', function () { draw(); });
       });
       wireLines(f, SECTIONS, save, draw);
       $$('[data-addline]').forEach(function (bt) {
@@ -304,9 +342,28 @@ window.CBBrew = function (api) {
       var ch = $('#chbeer');
       if (ch) ch.addEventListener('click', function (e) { e.preventDefault(); if (confirm('Pick a different beer? This clears the sheet.')) { api.LS.set('cb.draft.brew', null); api.render(); } });
       $('#ysel').addEventListener('change', function (e) { f.yeast.item = e.target.value; var it = byId(f.yeast.item); f.yeast.unit = it ? it.unit : ''; save(); draw(); });
-      api.wireSegs(function (k, v) { if (k === 'ysrc') { f.yeast.source = v; save(); draw(); } });
+      api.wireSegs(function (k, v) {
+        if (k === 'ysrc') { f.yeast.source = v; save(); draw(); }
+        if (k === 'pour') {
+          var m = mate();
+          if (v === 'day2' && m) { // carry everything typed over to brew day 2 of that batch
+            f.mode = 'more'; f.batch = m.batch; f.fermenter = m.tank; delete f.pour; f.plans = [];
+            save(); go('#brewform/' + m.batch); return;
+          }
+          f.pour = v; save(); draw();
+        }
+      });
       [['#yqty', 'qty'], ['#yfrom', 'fromBatch'], ['#yuse', 'use']].forEach(function (p) {
-        var el = $(p[0]); if (el) el.addEventListener('input', function () { f.yeast[p[1]] = el.value; save(); });
+        var el = $(p[0]); if (el) el.addEventListener('input', function () {
+          f.yeast[p[1]] = el.value;
+          if (p[1] === 'fromBatch') {
+            var x = CB.validBatch(el.value) ? brickFor(el.value) : null;
+            if (x) { f.yeast.use = String(x.use); if ($('#yuse')) $('#yuse').value = f.yeast.use;
+              if (!f.yeast.item) { f.yeast.item = x.brick.item; save(); draw(); return; } }
+            if ($('#yinfo')) $('#yinfo').innerHTML = yeastInfo();
+          }
+          save();
+        });
       });
       $$('[data-plan]').forEach(function (row) {
         var i = +row.getAttribute('data-plan');
@@ -333,8 +390,13 @@ window.CBBrew = function (api) {
       }
       if (!f.date || f.date > api.today()) errs.push('Pick the brew date.');
       if (!f.fermenter) errs.push('Choose the fermenter.');
-      else CB.openBatches(st).forEach(function (x) { if (x.tank === f.fermenter && x.batch !== f.batch) errs.push(f.fermenter + ' already holds batch ' + x.batch + '.'); });
-      if (f.intoHL && f.fermenter && n(f.intoHL) > CB.TANK_HL[f.fermenter]) errs.push(f.fermenter + ' only holds ' + CB.TANK_HL[f.fermenter] + ' hL.');
+      var m = mate(), pourInto = m && f.pour === 'own' ? m : null;
+      if (m && !f.pour) errs.push(f.fermenter + ' holds ' + m.batch + ': choose “Brew day 2” or “Own number” under Fermenter.');
+      else if (f.fermenter && !pourInto) CB.openBatches(st).forEach(function (x) { if (x.tank === f.fermenter && x.batch !== f.batch) errs.push(f.fermenter + ' already holds batch ' + x.batch + '.'); });
+      if (pourInto) {
+        if (!(n(f.intoHL) > 0)) errs.push('Enter “Into FV, this brew only (hL)”, so it can be added to ' + pourInto.batch + '.');
+        else if (pourInto.level != null && pourInto.level + n(f.intoHL) > CB.TANK_HL[f.fermenter]) errs.push(f.fermenter + ' only holds ' + CB.TANK_HL[f.fermenter] + ' hL; it would have ' + CB.round(pourInto.level + n(f.intoHL), 2) + ' hL.');
+      } else if (f.intoHL && f.fermenter && n(f.intoHL) > CB.TANK_HL[f.fermenter]) errs.push(f.fermenter + ' only holds ' + CB.TANK_HL[f.fermenter] + ' hL.');
       var malts = finishLines(f.malts, errs, 'Malt'), hops = finishLines(f.hops, errs, 'Hops'), others = finishLines(f.others, errs, 'Other additions');
       var y = null;
       if (f.yeast.item) {
@@ -356,7 +418,10 @@ window.CBBrew = function (api) {
       // The batch and steps made with this brew are linked to it, so one Undo takes them all back.
       var linked = [];
       if (!more) linked.push(api.addEvent('batch_new', { batch: f.batch, beer: f.beer, tank: f.fermenter, volumeHL: f.intoHL === '' ? '' : n(f.intoHL), date: f.date }).id);
-      f.plans.forEach(function (p) { linked.push(api.addEvent('plan', { batch: f.batch, step: p.step, due: p.due, note: (p.note || '').trim() }).id); });
+      if (pourInto) { // own batch number, poured straight into the batch already in the tank
+        linked.push(api.addEvent('combine', { from: f.batch, into: pourInto.batch, volumeHL: n(f.intoHL), fromEmpty: true, date: f.date, doubleBrew: true }).id);
+        data.into = pourInto.batch;
+      } else f.plans.forEach(function (p) { linked.push(api.addEvent('plan', { batch: f.batch, step: p.step, due: p.due, note: (p.note || '').trim() }).id); });
       data.linked = linked;
       var e = api.addEvent('brew', data);
       api.LS.set('cb.draft.brew', null);

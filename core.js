@@ -396,6 +396,42 @@ var CB = (function () {
     return out;
   }
 
+  // Yeast bricks (Bryan's ask, built Dec 22, 2026): one brick's cost is shared by every batch that used it,
+  // not loaded onto the first. A brick starts on the brew that drew it new from stock; each repitch is traced
+  // back through the batch it was cropped from. Bricks per batch = bricks ÷ uses so far, so a batch's share
+  // gets smaller as later batches reuse the same yeast.
+  function yeastBricks(state) {
+    var byKey = {}, keyOf = {}, list = [];
+    state.brews.slice().sort(function (a, b) {
+      var da = a.data.date || '', db = b.data.date || '';
+      return da < db ? -1 : da > db ? 1 : (a.at < b.at ? -1 : 1);
+    }).forEach(function (r) {
+      var y = r.data.yeast;
+      if (!y || !y.item) return;
+      var key;
+      if (y.source === 'new') {
+        key = r.id;
+        byKey[key] = { key: key, first: r.batch, from: '', item: y.item, name: y.name || y.item, qty: num(y.qty) || 1,
+          unit: y.unit || 'bricks', date: r.data.date || '', batches: [] };
+        list.push(byKey[key]);
+      } else {
+        key = keyOf[String(y.fromBatch)];
+        if (!key) { // cropped from a batch with no brick in the app (brewed before the app, or a typo)
+          key = 'from:' + y.fromBatch;
+          if (!byKey[key]) {
+            byKey[key] = { key: key, first: '', from: String(y.fromBatch), item: y.item, name: y.name || y.item, qty: null,
+              unit: '', date: '', batches: [String(y.fromBatch)] };
+            list.push(byKey[key]);
+          }
+        }
+      }
+      if (byKey[key].batches.indexOf(r.batch) < 0) byKey[key].batches.push(r.batch);
+      if (!keyOf[r.batch]) keyOf[r.batch] = key;
+    });
+    list.forEach(function (b) { b.uses = b.batches.length; b.perBatch = b.qty == null ? null : round(b.qty / b.uses, 4); });
+    return { list: list, byKey: byKey, keyOf: keyOf };
+  }
+
   // The most recent first brew day of a beer, to start the next one from.
   function lastBrewOf(state, beer) {
     var list = (state.brews || []).filter(function (r) { return r.beer === beer && String(r.data.day || 1) === '1'; });
@@ -510,7 +546,7 @@ var CB = (function () {
     BEER_FORMATS: BEER_FORMATS, ADJUST_REASONS: ADJUST_REASONS, AREAS: AREAS,
     beerItemId: beerItemId, beerNames: beerNames, lastCounts: lastCounts, retailFormats: retailFormats,
     UNIT_FAMILY: UNIT_FAMILY, entryUnits: entryUnits, toStockUnit: toStockUnit, brewLines: brewLines, STEPS: STEPS,
-    stockLevels: stockLevels, lastBrewOf: lastBrewOf, openPlans: openPlans, addDays: addDays, daysBetween: daysBetween,
+    stockLevels: stockLevels, lastBrewOf: lastBrewOf, yeastBricks: yeastBricks, openPlans: openPlans, addDays: addDays, daysBetween: daysBetween,
     KEG_KEYS: KEG_KEYS, kegBalances: kegBalances, bottleWeights: bottleWeights, bottleQty: bottleQty, walkIn: walkIn,
   };
 })();
