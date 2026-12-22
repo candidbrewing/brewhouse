@@ -226,7 +226,8 @@ var CB = (function () {
         case 'count': // a submitted stock count: one event, many lines
           (d.lines || []).forEach(function (l) {
             counts.push({ id: e.id, date: d.date, area: d.area, spot: l.spot || '', item: l.item,
-              name: l.name || l.item, qty: num(l.qty), unit: l.unit || '', by: e.by || '', at: e.at });
+              name: l.name || l.item, qty: num(l.qty), unit: l.unit || '', by: e.by || '', at: e.at,
+              expected: l.expected == null ? null : num(l.expected), why: l.why || '' });
           });
           break;
 

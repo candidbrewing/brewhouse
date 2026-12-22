@@ -328,6 +328,49 @@ window.CBStock = function (api) {
           '. Tap <a href="#bottles">Bottle weights</a> first (your count is kept).</div>';
         return;
       }
+      // Louise, Dec 22, 2026: when Alley counts well short of what we expected (Material Flows' figure:
+      // last count + receipts − sales, in the Items tab), ask her why right here, and keep the answer with the count.
+      if (area === 'taproom') {
+        var expd = {};
+        api.items().forEach(function (it) {
+          if (it.area !== 'taproom' || it.expected == null || !it.expectedAt) return;
+          if (it.expectedAt > d.date || CB.daysBetween(it.expectedAt, d.date) > 3) return; // too old to compare
+          expd[it.id] = it;
+        });
+        var gaps = lines.filter(function (l) {
+          var it = expd[l.item]; if (!it) return false;
+          var short = it.expected - l.qty;
+          if (short <= 0) return false; // more than expected: usually a shop not on the books yet
+          var bottle = (it.spot === 'Spirits shelf' || it.spot === 'Wine & cider') && it.unit === 'bottles';
+          return bottle ? short >= 1 : short >= 2 && short > 0.2 * it.expected;
+        });
+        d.why = d.why || {};
+        if (gaps.length && !d.whyAsked) {
+          $('#msg').innerHTML = '<div class="warn"><b>A few counts are well below what we expected.</b> Count them again if you can. ' +
+            'Then tell us what happened (spills, comps, breakage, used for an event, a miscount, or “don’t know”).</div>' +
+            '<div class="card">' + gaps.map(function (l) {
+              var it = expd[l.item];
+              return '<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>' + esc(l.name) + '</b><br>We expected <b>' + show(it.expected) + '</b> ' + esc(l.unit) +
+                '. You counted <b>' + show(l.qty) + '</b>. Why is there such a big difference?' +
+                '<input data-why="' + esc(l.item) + '" value="' + esc(d.why[l.item] || '') + '" placeholder="What happened?" style="margin-top:6px"></div>';
+            }).join('') + '</div><button class="big" id="whysend">Submit count with these answers</button>';
+          $$('[data-why]').forEach(function (inp) {
+            inp.addEventListener('input', function () { d.why[inp.getAttribute('data-why')] = inp.value; saveDraft(area, d); });
+          });
+          $('#whysend').addEventListener('click', function () {
+            var blank = gaps.filter(function (l) { return !(d.why[l.item] || '').trim(); });
+            if (blank.length && !confirm(blank.length + ' without an answer. Submit anyway?')) return;
+            d.whyAsked = true; saveDraft(area, d); $('#submit').click();
+          });
+          $('#msg').scrollIntoView();
+          return;
+        }
+        lines.forEach(function (l) {
+          var it = expd[l.item]; if (!it) return;
+          l.expected = it.expected;
+          if ((d.why[l.item] || '').trim()) l.why = d.why[l.item].trim();
+        });
+      }
       var offs = Object.keys(d.off);
       if (!lines.length && !offs.length) { $('#msg').innerHTML = '<div class="err">Nothing has been counted yet.</div>'; return; }
       if (!d.date || d.date > api.today()) { $('#msg').innerHTML = '<div class="err">Pick the count date.</div>'; return; }
